@@ -316,3 +316,23 @@ func TestSubscribersAreNotified(t *testing.T) {
 	case <-time.After(50 * time.Millisecond):
 	}
 }
+
+func TestPermanentLogSurvivesDeletion(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "log.txt")
+	w := &appendFile{path: path}
+	w.Write([]byte("one\n"))
+	w.Write([]byte("two\n"))
+	if b, _ := os.ReadFile(path); string(b) != "one\ntwo\n" {
+		t.Fatalf("got %q", b)
+	}
+	os.Remove(path)
+	w.Write([]byte("three\n"))
+	if b, _ := os.ReadFile(path); string(b) != "three\n" {
+		t.Fatalf("after deletion got %q", b)
+	}
+	// An unwritable location must not return an error to the logger.
+	bad := &appendFile{path: filepath.Join(path, "nope", "log.txt")}
+	if n, err := bad.Write([]byte("x")); n != 1 || err != nil {
+		t.Fatalf("unwritable path: %d, %v", n, err)
+	}
+}

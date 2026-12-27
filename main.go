@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"sync"
 	"syscall"
@@ -48,11 +49,25 @@ func defaultDataDir() string {
 	return filepath.Join(base, "BackstageRelay")
 }
 
+// defaultPermanentLog puts the keep-forever log on the Desktop on a Mac,
+// where it is easy to find after a show. Elsewhere it is off unless asked for.
+func defaultPermanentLog() string {
+	if runtime.GOOS != "darwin" {
+		return ""
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(home, "Desktop", "Backstage Relay log.txt")
+}
+
 func runServe() int {
 	httpAddr := flag.String("http", ":7480", "address for the web pages and overlay")
 	oscAddr := flag.String("osc", ":7400", "UDP address to receive OSC on")
 	dataDir := flag.String("data", defaultDataDir(), "folder for saved state, show data, layout and logs")
 	debounce := flag.Duration("debounce", 250*time.Millisecond, "ignore a repeated page turn within this time (0 to disable)")
+	permLog := flag.String("log", defaultPermanentLog(), "permanent log file that is never trimmed (empty to disable)")
 	flag.Usage = func() {
 		fmt.Fprintf(os.Stderr, "Usage:\n  backstage-relay [flags]              run the relay\n  backstage-relay send [-to host:port] /relay/page/next [args...]\n  backstage-relay version\n\nFlags:\n")
 		flag.PrintDefaults()
@@ -64,7 +79,11 @@ func runServe() int {
 		return 1
 	}
 	logFile := &rotatingFile{path: filepath.Join(*dataDir, "logs", "relay.log"), max: 5 << 20}
-	logger := log.New(io.MultiWriter(os.Stderr, logFile), "", log.LstdFlags|log.Lmicroseconds)
+	writers := []io.Writer{os.Stderr, logFile}
+	if *permLog != "" {
+		writers = append(writers, &appendFile{path: *permLog})
+	}
+	logger := log.New(io.MultiWriter(writers...), "", log.LstdFlags|log.Lmicroseconds)
 	logf := logger.Printf
 
 	// Bind both ports before doing anything else, so a clash fails loudly
@@ -106,6 +125,14 @@ func runServe() int {
 	snap := app.Snapshot()
 	logf("backstage-relay %s started: page %d, mode %s", version, snap.State.Page, snap.State.Mode)
 	logf("data folder: %s", *dataDir)
+	if *permLog != "" {
+		if _, err := os.Stat(*permLog); err != nil {
+			// Written after the first line, so a missing file means it could not be created.
+			logf("WARNING: cannot write the permanent log %s: %v", *permLog, err)
+		} else {
+			logf("permanent log: %s", *permLog)
+		}
+	}
 	logf("OSC: UDP port %d   overlay for OBS: http://localhost:%d/overlay", app.oscPort, app.httpPort)
 	for _, u := range snap.URLs {
 		logf("control page: %s", u)
@@ -198,5 +225,24 @@ func (r *rotatingFile) Write(p []byte) (int, error) {
 	}
 	n, _ := r.f.Write(p)
 	r.size += int64(n)
+	return len(p), nil
+}
+
+// appendFile is a log file that is never trimmed. It opens the file afresh
+// for every line, so the file can be moved, renamed or deleted at any time
+// and a new one simply starts. Failures are ignored: logging must never
+// break the show.
+type appendFile struct {
+	mu   sync.Mutex
+	path string
+}
+
+func (a *appendFile) Write(p []byte) (int, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if f, err := os.OpenFile(a.path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644); err == nil {
+		f.Write(p)
+		f.Close()
+	}
 	return len(p), nil
 }
