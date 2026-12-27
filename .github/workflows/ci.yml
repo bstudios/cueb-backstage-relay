@@ -53,6 +53,10 @@ jobs:
         with:
           go-version-file: go.mod
       - run: make dist VERSION=${GITHUB_REF_NAME}
-      - run: gh release create "$GITHUB_REF_NAME" dist/* scripts/install.sh --title "$GITHUB_REF_NAME" --generate-notes
+      - name: Publish release files
+        run: |
+          # Works whether the tag was pushed or the release was made on github.com.
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --generate-notes
+          gh release upload "$GITHUB_REF_NAME" dist/* scripts/install.sh --clobber
         env:
           GH_TOKEN: ${{ github.token }}

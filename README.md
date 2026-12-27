@@ -199,7 +199,8 @@ make soak SOAK=30m
 runs the real binary and drives the pages in headless Chromium, including a
 kill and restart (needs Node and Playwright). `make soak` floods it with OSC,
 junk packets and reconnecting browsers, then checks for leaks. `make dist`
-builds the release binaries. Pushing a tag such as `v1.0.0` builds a release.
+builds the release binaries. To release, publish a release on GitHub with a new
+tag such as `v1.0.0`; CI builds the binaries and attaches them with `install.sh`.
 
 Run it locally with `go run . -data ./relay-data` and open
 `http://localhost:7480/`.
