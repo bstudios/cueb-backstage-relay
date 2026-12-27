@@ -576,25 +576,21 @@ func (a *App) Apply(address string, args []any) (string, error) {
 		st.Message, st.MessageUntil = "", 0
 		a.armMessageTimerLocked()
 
-	case "clock/show/start":
+	// The clocks work like a stopwatch with laps: start and pause act on both
+	// together, and a new act is a lap that zeroes only the act clock.
+	case "clock/start", "clock/resume", "clock/show/start":
 		st.ShowClock.start(nowMs)
-	case "clock/show/stop":
+		st.ActClock.start(nowMs)
+	case "clock/pause", "clock/stop", "clock/show/stop", "clock/act/stop":
 		st.ShowClock.stop(nowMs)
-	case "clock/show/reset":
-		st.ShowClock.reset()
-	case "clock/act/start", "clock/start":
-		// A new act always counts from zero, and starts the show clock if needed.
+		st.ActClock.stop(nowMs)
+	case "clock/act", "clock/act/new", "clock/act/start", "clock/lap":
+		// Works whether running or paused: after an interval, this alone
+		// restarts both clocks with the act clock at zero.
 		st.ActClock.reset()
 		st.ActClock.start(nowMs)
 		st.ShowClock.start(nowMs)
-	case "clock/act/stop":
-		st.ActClock.stop(nowMs)
-	case "clock/act/reset":
-		st.ActClock.reset()
-	case "clock/stop":
-		st.ShowClock.stop(nowMs)
-		st.ActClock.stop(nowMs)
-	case "clock/reset":
+	case "clock/reset", "clock/show/reset", "clock/act/reset":
 		st.ShowClock.reset()
 		st.ActClock.reset()
 

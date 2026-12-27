@@ -85,13 +85,12 @@
           <div style="flex:1"><div class="muted">Act</div><div style="font-size:30px;font-weight:700;font-variant-numeric:tabular-nums" id="cact">0:00</div></div>
         </div>
         <div class="row">
-          <button data-cmd="/relay/clock/act/start">Start act</button>
-          <button data-cmd="/relay/clock/act/stop">Stop act</button>
-          <button data-cmd="/relay/clock/show/start">Start show</button>
-          <button data-cmd="/relay/clock/show/stop">Stop show</button>
+          <button id="cstart" data-cmd="/relay/clock/start">Start</button>
+          <button id="cpause" data-cmd="/relay/clock/pause">Pause</button>
+          <button data-cmd="/relay/clock/act">New act</button>
           <button class="danger" data-cmd="/relay/clock/reset" data-confirm="Reset both clocks to zero?">Reset</button>
         </div>
-        <p class="muted" style="margin:8px 0 0">Start act zeroes the act clock, and starts the show clock if it is not running.</p>
+        <p class="muted" style="margin:8px 0 0">Start and Pause work on both clocks together. New act puts the act clock back to zero and keeps the show clock going; pressed while paused, it also restarts both.</p>
       </div>
 
       <div class="card">
@@ -172,6 +171,8 @@
     Array.prototype.forEach.call(document.querySelectorAll('#modes button'), function (b) {
       b.classList.toggle('on', b.getAttribute('data-mode') === st.mode);
     });
+    $('cstart').classList.toggle('on', !!st.showClock.running);
+    $('cstart').textContent = st.showClock.running ? 'Running' : (st.showClock.accum ? 'Resume' : 'Start');
     $('qrbtn').textContent = st.qr ? 'Hide QR on overlay' : 'Show QR on overlay';
     $('qrbtn').classList.toggle('on', st.qr);
     $('oscport').textContent = s.oscPort;

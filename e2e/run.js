@@ -58,7 +58,7 @@ async function until(fn, ms = 5000) {
   check('overlay shows page set by OSC', await until(async () => await text(overlay, 'page') === '14'));
   check('status line', await text(overlay, 'line') === 'Page 14, Scene 3, Act 2. Two pages to Scene 4.', await text(overlay, 'line'));
   check('scene text', (await text(overlay, 'scene')).includes("Thieves' Kitchen"));
-  osc('/relay/clock/act/start');
+  osc('/relay/clock/start');
   await overlay.evaluate(() => { document.body.style.background = '#456'; }); // stand-in for the camera
   await sleep(1300);
   check('act clock runs', /^0:0[1-9]$/.test(await text(overlay, 'actClock')), await text(overlay, 'actClock'));
@@ -130,6 +130,10 @@ async function until(fn, ms = 5000) {
   check('control: message reaches overlay', await until(() => shown(overlay, 'message')));
   await control.click('#modes [data-mode=paused]');
   check('control: paused mode', await until(() => shown(overlay, 'pause')));
+  await control.click('#cpause');
+  check('control: pause stops both clocks', await until(async () => { const s = (await (await fetch(URL + '/api/state')).json()).state; return !s.showClock.running && !s.actClock.running; }));
+  await control.click('button[data-cmd="/relay/clock/act"]');
+  check('control: new act restarts both with act near zero', await until(async () => { const s = (await (await fetch(URL + '/api/state')).json()).state; return s.showClock.running && s.actClock.running && s.actClock.accum === 0 && s.showClock.accum > 0; }));
   await control.click('#modes [data-mode=live]');
   await sleep(500); await shot(control, '7-control');
   const phone = await browser.newContext({ viewport: { width: 390, height: 844 } });

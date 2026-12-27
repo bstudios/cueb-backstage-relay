@@ -94,13 +94,17 @@ numbers or as text.
 | `/relay/cover` or `/relay/cover "Back soon"` | Cover the whole picture with a card |
 | `/relay/hide` | Show nothing: camera only |
 | `/relay/mode live` (or `paused`, `covered`, `hidden`) | The same four, as one message |
-| `/relay/clock/act/start` | Zero and start the act clock; starts the show clock if it is not running |
-| `/relay/clock/act/stop` | Stop the act clock (interval) |
-| `/relay/clock/show/start`, `/relay/clock/show/stop` | Start or stop the show clock |
-| `/relay/clock/stop`, `/relay/clock/reset` | Stop or zero both clocks |
+| `/relay/clock/start` | Start or resume both clocks |
+| `/relay/clock/pause` | Pause both clocks (interval, or a show stop) |
+| `/relay/clock/act` | New act: act clock back to zero, show clock carries on. If paused, it also restarts both. |
+| `/relay/clock/reset` | Stop both clocks and put them at zero |
 | `/relay/qr on`, `/relay/qr off` | Show or hide the QR code on the overlay |
 | `/relay/reset` | Pre-show reset: page 1, clocks zero, message cleared, live |
 | `/relay/ping` | Does nothing; useful for testing the link |
+
+The clocks behave like a stopwatch with laps. The show clock counts running
+time, so it stops during the interval. A typical show: `clock/start` at curtain
+up, `clock/pause` at the interval, `clock/act` at the start of Act 2.
 
 Messages show in every mode, including hidden. If the show has no scene list,
 `scene/set`, `scene/next` and `act/set` just set the numbers shown.
@@ -178,7 +182,7 @@ are the cure; put one at the start of each scene.
 3. Show data shows the right production.
 4. **Pre-show reset** on the control page (or `/relay/reset` from QLab).
 5. Overlay visible on the backstage screen.
-6. First cue of Act 1 fires `/relay/clock/act/start`.
+6. First cue of Act 1 fires `/relay/clock/start`; the first cue of each later act fires `/relay/clock/act`.
 
 ## If something is wrong
 

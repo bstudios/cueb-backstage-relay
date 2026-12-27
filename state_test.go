@@ -206,28 +206,43 @@ func TestClocks(t *testing.T) {
 		}
 		return c.Accum
 	}
-	do(t, a, "/relay/clock/act/start")
+	min := int64(60 * 1000)
+	check := func(when string, show, act int64, running bool) {
+		t.Helper()
+		st := a.Snapshot().State
+		if got := elapsed(st.ShowClock); got != show*min {
+			t.Errorf("%s: show clock %d ms, want %d min", when, got, show)
+		}
+		if got := elapsed(st.ActClock); got != act*min {
+			t.Errorf("%s: act clock %d ms, want %d min", when, got, act)
+		}
+		if st.ShowClock.Running != running || st.ActClock.Running != running {
+			t.Errorf("%s: running = %v/%v, want both %v", when, st.ShowClock.Running, st.ActClock.Running, running)
+		}
+	}
+	do(t, a, "/relay/clock/start") // curtain up
 	fc.add(10 * time.Minute)
-	do(t, a, "/relay/clock/act/stop") // interval
+	check("during act 1", 10, 10, true)
+	do(t, a, "/relay/clock/pause") // a show stop: both pause
+	fc.add(3 * time.Minute)
+	check("show stop", 10, 10, false)
+	do(t, a, "/relay/clock/start") // resume the same act
+	fc.add(20 * time.Minute)
+	check("end of act 1", 30, 30, true)
+	do(t, a, "/relay/clock/pause") // interval
 	fc.add(15 * time.Minute)
-	do(t, a, "/relay/clock/act/start") // act 2
+	check("interval", 30, 30, false)
+	do(t, a, "/relay/clock/act") // new act from paused: restarts both, act from zero
 	fc.add(5 * time.Minute)
-	st := a.Snapshot().State
-	if got := elapsed(st.ShowClock); got != 30*60*1000 {
-		t.Errorf("show clock %d ms, want 30 min", got)
-	}
-	if got := elapsed(st.ActClock); got != 5*60*1000 {
-		t.Errorf("act clock %d ms, want 5 min", got)
-	}
-	do(t, a, "/relay/clock/stop")
-	fc.add(time.Hour)
-	if got := elapsed(a.Snapshot().State.ShowClock); got != 30*60*1000 {
-		t.Errorf("stopped show clock moved: %d", got)
-	}
+	check("act 2", 35, 5, true)
+	do(t, a, "/relay/clock/act") // new act while running: a lap, show clock carries on
+	fc.add(2 * time.Minute)
+	check("act 3", 37, 2, true)
 	do(t, a, "/relay/clock/reset")
-	if st := a.Snapshot().State; st.ShowClock != (Clock{}) || st.ActClock != (Clock{}) {
-		t.Errorf("clocks not reset: %+v", st)
-	}
+	check("reset", 0, 0, false)
+	do(t, a, "/relay/clock/act") // new act from zero also starts the show
+	fc.add(time.Minute)
+	check("fresh start via new act", 1, 1, true)
 }
 
 func TestPersistence(t *testing.T) {
