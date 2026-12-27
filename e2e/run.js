@@ -160,6 +160,7 @@ async function until(fn, ms = 5000) {
   }), JSON.stringify(after));
   check('editor: overlay moved to match', await until(async () =>
     await overlay.locator('.relay-page').evaluate(e => e.style.left) === after.x + 'px'));
+  check('editor: unsaved marker clears after saving', await until(async () => (await editor.textContent('#dirty')) === ''));
   await editor.selectOption('#preset', '1280x720'); await editor.click('#applysize'); await editor.click('#save');
   check('editor: resolution change applies', await until(async () => (await (await fetch(URL + '/api/layout')).json()).width === 1280));
   const fits = await overlay.evaluate(() => {

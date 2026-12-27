@@ -276,12 +276,21 @@
     });
   }
   $('save').onclick = function () {
-    fetch('/api/layout', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(layout) })
+    var sent = JSON.stringify(layout);
+    fetch('/api/layout', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: sent })
       .then(function (r) {
         if (!r.ok) return r.text().then(function (t) { throw new Error(t.trim() || 'Save failed'); });
         return r.json();
       })
-      .then(function (l) { layout = l; savedJSON = JSON.stringify(l); fillForm(); redraw(); toast('Layout saved. The overlay has updated.'); })
+      .then(function (l) {
+        savedJSON = JSON.stringify(l);
+        // Only take the server's copy if it repaired something and nothing was
+        // edited while the save was in flight, so a slow save never undoes work.
+        if (savedJSON !== sent && JSON.stringify(layout) === sent) { layout = l; fillForm(); }
+        else if (savedJSON !== sent) savedJSON = sent;
+        redraw();
+        toast('Layout saved. The overlay has updated.');
+      })
       .catch(function (e) { toast(e.message, true); });
   };
   $('revert').onclick = function () {
