@@ -154,15 +154,18 @@ on the isolated theatre network.
 - **No internet needed**: fonts, scripts and the QR code are all built in.
 - **Logs**: every message is logged with its time and sender, so drift can be
   traced after a show. There are two copies:
-  - `Backstage Relay log.txt` on the Desktop is permanent and never trimmed.
-    Move or delete it whenever you like; a new one starts by itself.
+  - `Backstage Relay log.txt` on the Desktop is the long-term record. At
+    10 MB it is renamed `Backstage Relay log.1.txt` and a new file starts;
+    five older files are kept and the oldest is deleted, so it never takes
+    more than about 60 MB. Move or delete the files whenever you like.
   - `~/Library/Application Support/BackstageRelay/logs/relay.log` is capped at
     5 MB plus one older file.
 
 The first time it runs, macOS may ask whether `backstage-relay` can access
 files in the Desktop folder. Click Allow, or the Desktop log is not written
-(everything else still works). To put the permanent log elsewhere, or turn it
-off, run the program with `-log /some/path.txt` or `-log ""`.
+(everything else still works). To put that log elsewhere or turn it off, run
+the program with `-log /some/path.txt` or `-log ""`. `-log-size` (MB) and
+`-log-keep` (number of older files) change the limits.
 
 UDP can lose a packet, so a missed page turn is possible. The `page/set` cues
 are the cure; put one at the start of each scene.

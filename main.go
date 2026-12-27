@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -49,7 +50,7 @@ func defaultDataDir() string {
 	return filepath.Join(base, "BackstageRelay")
 }
 
-// defaultPermanentLog puts the keep-forever log on the Desktop on a Mac,
+// defaultPermanentLog puts the long-term log on the Desktop on a Mac,
 // where it is easy to find after a show. Elsewhere it is off unless asked for.
 func defaultPermanentLog() string {
 	if runtime.GOOS != "darwin" {
@@ -67,7 +68,9 @@ func runServe() int {
 	oscAddr := flag.String("osc", ":7400", "UDP address to receive OSC on")
 	dataDir := flag.String("data", defaultDataDir(), "folder for saved state, show data, layout and logs")
 	debounce := flag.Duration("debounce", 250*time.Millisecond, "ignore a repeated page turn within this time (0 to disable)")
-	permLog := flag.String("log", defaultPermanentLog(), "permanent log file that is never trimmed (empty to disable)")
+	permLog := flag.String("log", defaultPermanentLog(), "long-term log file (empty to disable)")
+	logMB := flag.Int("log-size", 10, "start a new long-term log file when it reaches this many MB (0 = never)")
+	logKeep := flag.Int("log-keep", 5, "how many older long-term log files to keep")
 	flag.Usage = func() {
 		fmt.Fprintf(os.Stderr, "Usage:\n  backstage-relay [flags]              run the relay\n  backstage-relay send [-to host:port] /relay/page/next [args...]\n  backstage-relay version\n\nFlags:\n")
 		flag.PrintDefaults()
@@ -81,7 +84,7 @@ func runServe() int {
 	logFile := &rotatingFile{path: filepath.Join(*dataDir, "logs", "relay.log"), max: 5 << 20}
 	writers := []io.Writer{os.Stderr, logFile}
 	if *permLog != "" {
-		writers = append(writers, &appendFile{path: *permLog})
+		writers = append(writers, &appendFile{path: *permLog, max: int64(*logMB) << 20, keep: *logKeep})
 	}
 	logger := log.New(io.MultiWriter(writers...), "", log.LstdFlags|log.Lmicroseconds)
 	logf := logger.Printf
@@ -128,9 +131,9 @@ func runServe() int {
 	if *permLog != "" {
 		if _, err := os.Stat(*permLog); err != nil {
 			// Written after the first line, so a missing file means it could not be created.
-			logf("WARNING: cannot write the permanent log %s: %v", *permLog, err)
+			logf("WARNING: cannot write the log %s: %v", *permLog, err)
 		} else {
-			logf("permanent log: %s", *permLog)
+			logf("long-term log: %s (new file every %d MB, %d older files kept)", *permLog, *logMB, *logKeep)
 		}
 	}
 	logf("OSC: UDP port %d   overlay for OBS: http://localhost:%d/overlay", app.oscPort, app.httpPort)
@@ -228,21 +231,51 @@ func (r *rotatingFile) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// appendFile is a log file that is never trimmed. It opens the file afresh
-// for every line, so the file can be moved, renamed or deleted at any time
-// and a new one simply starts. Failures are ignored: logging must never
-// break the show.
+// appendFile is the long-term log. It opens the file afresh for every line,
+// so the file can be moved, renamed or deleted at any time and a new one
+// simply starts. When the file reaches max bytes it is renamed to "name.1.ext",
+// older files shift up, and the oldest beyond keep is deleted, so the total
+// never exceeds about (keep+1) x max. Failures are ignored: logging must
+// never break the show.
 type appendFile struct {
 	mu   sync.Mutex
 	path string
+	max  int64 // rotate at this size; 0 = never
+	keep int   // older files to keep
 }
 
 func (a *appendFile) Write(p []byte) (int, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.max > 0 {
+		if st, err := os.Stat(a.path); err == nil && st.Size() > 0 && st.Size()+int64(len(p)) > a.max {
+			a.rotate()
+		}
+	}
 	if f, err := os.OpenFile(a.path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644); err == nil {
 		f.Write(p)
 		f.Close()
 	}
 	return len(p), nil
+}
+
+// numbered returns the name of the n-th older file: "log.txt" -> "log.2.txt".
+func (a *appendFile) numbered(n int) string {
+	ext := filepath.Ext(a.path)
+	return strings.TrimSuffix(a.path, ext) + "." + strconv.Itoa(n) + ext
+}
+
+func (a *appendFile) rotate() {
+	if a.keep <= 0 {
+		os.Remove(a.path)
+		return
+	}
+	os.Remove(a.numbered(a.keep))
+	for n := a.keep - 1; n >= 1; n-- {
+		os.Rename(a.numbered(n), a.numbered(n+1))
+	}
+	if err := os.Rename(a.path, a.numbered(1)); err != nil {
+		// Could not move it aside: start again rather than grow without limit.
+		os.Truncate(a.path, 0)
+	}
 }

@@ -336,3 +336,37 @@ func TestPermanentLogSurvivesDeletion(t *testing.T) {
 		t.Fatalf("unwritable path: %d, %v", n, err)
 	}
 }
+
+func TestLogRotation(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "Relay log.txt")
+	w := &appendFile{path: path, max: 100, keep: 2}
+	line := []byte("0123456789012345678901234567890123456789\n") // 41 bytes
+	for i := 0; i < 50; i++ {
+		w.Write(line)
+	}
+	var total int64
+	entries, _ := os.ReadDir(dir)
+	names := map[string]bool{}
+	for _, e := range entries {
+		st, _ := e.Info()
+		if st.Size() > 100 {
+			t.Errorf("%s is %d bytes, over the limit", e.Name(), st.Size())
+		}
+		total += st.Size()
+		names[e.Name()] = true
+	}
+	if len(names) != 3 || !names["Relay log.txt"] || !names["Relay log.1.txt"] || !names["Relay log.2.txt"] {
+		t.Fatalf("files: %v", names)
+	}
+	if total > 300 {
+		t.Errorf("total %d bytes, want at most 300", total)
+	}
+	// A single line larger than the limit is still written, not looped on.
+	big := &appendFile{path: filepath.Join(dir, "big.txt"), max: 10, keep: 1}
+	big.Write(line)
+	big.Write(line)
+	if b, _ := os.ReadFile(big.path); len(b) != len(line) {
+		t.Errorf("big line: file is %d bytes", len(b))
+	}
+}
