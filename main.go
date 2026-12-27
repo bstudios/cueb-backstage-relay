@@ -87,7 +87,12 @@ func runServe() int {
 		writers = append(writers, &appendFile{path: *permLog, max: int64(*logMB) << 20, keep: *logKeep})
 	}
 	logger := log.New(io.MultiWriter(writers...), "", log.LstdFlags|log.Lmicroseconds)
-	logf := logger.Printf
+	// One entry is always one line, so every line in every file starts with a
+	// timestamp, even if a message from the network contains line breaks.
+	oneLine := strings.NewReplacer("\r\n", " ", "\n", " ", "\r", " ")
+	logf := func(format string, args ...any) {
+		logger.Print(oneLine.Replace(fmt.Sprintf(format, args...)))
+	}
 
 	// Bind both ports before doing anything else, so a clash fails loudly
 	// and launchd retries, rather than half-starting.
