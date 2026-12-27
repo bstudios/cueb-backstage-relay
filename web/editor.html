@@ -1,0 +1,314 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Layout · Backstage Relay</title>
+<link rel="stylesheet" href="/static/ui.css">
+<link rel="stylesheet" href="/static/render.css">
+<style>
+  main { max-width: 1500px; }
+  .cols { display: flex; gap: 16px; align-items: flex-start; flex-wrap: wrap; }
+  .canvas-col { flex: 3 1 560px; min-width: 0; position: sticky; top: 8px; }
+  .panel-col { flex: 1 1 300px; min-width: 280px; }
+  .handle { position: absolute; box-sizing: border-box; border: 2px dashed rgba(255,255,255,.55); cursor: move; touch-action: none; }
+  .handle.sel { border: 3px solid #4d8dff; z-index: 5; }
+  .handle .tag { position: absolute; left: 0; top: 0; background: rgba(0,0,0,.75); color: #fff; font: 600 20px/1.3 -apple-system, "Helvetica Neue", Arial, sans-serif; padding: 2px 8px; white-space: nowrap; pointer-events: none; transform-origin: 0 0; }
+  .handle.sel .tag { background: #2f6fed; }
+  .handle .rz { position: absolute; right: -2px; bottom: -2px; width: 44px; height: 44px; cursor: nwse-resize; touch-action: none;
+    background: linear-gradient(135deg, transparent 50%, #4d8dff 50%); transform-origin: 100% 100%; }
+  .handle:not(.sel) .rz { display: none; }
+  .ellist button { width: 100%; text-align: left; margin-bottom: 6px; display: flex; justify-content: space-between; }
+  .ellist button.sel { border-color: #4d8dff; background: #26344f; }
+  .props label { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 8px; }
+  .props input[type=number] { width: 100px; }
+  #dirty { color: #ffc400; font-weight: 600; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Backstage Relay</h1>
+  <nav><a href="/">Control</a><a href="/show">Show data</a><a class="here" href="/layout">Layout</a><a href="/overlay" target="_blank">Overlay</a></nav>
+</header>
+<main>
+  <div class="cols">
+    <div class="canvas-col">
+      <div class="card">
+        <div class="row" style="margin-bottom:10px">
+          <button class="primary" id="save">Save layout</button>
+          <button id="revert">Discard changes</button>
+          <button id="defaults">Load default layout</button>
+          <label><input type="checkbox" id="snap" checked> Snap to 10 px</label>
+          <span id="dirty"></span>
+        </div>
+        <div class="preview" id="canvas"></div>
+        <p class="muted" style="margin:10px 0 0">Drag a box to move it; drag its blue corner to resize. Every element is shown here with sample content, including ones that only appear at certain times (message, paused label, QR code). Faded boxes are switched off. The overlay changes only when you save.</p>
+      </div>
+    </div>
+    <div class="panel-col">
+      <div class="card props">
+        <h2>Canvas</h2>
+        <label>Preset
+          <select id="preset">
+            <option value="">Custom</option>
+            <option value="1280x720">1280 × 720</option>
+            <option value="1920x1080">1920 × 1080</option>
+            <option value="2560x1440">2560 × 1440</option>
+            <option value="3840x2160">3840 × 2160</option>
+          </select>
+        </label>
+        <label>Width <input type="number" id="cw" min="320" max="7680"></label>
+        <label>Height <input type="number" id="ch" min="180" max="4320"></label>
+        <div class="row" style="margin-bottom:10px"><button id="applysize">Apply size</button><span class="muted">Elements scale to match.</span></div>
+        <label>Corner radius <input type="number" id="radius" min="0" max="200"></label>
+        <label>Cover background <input type="color" id="coverbg"></label>
+        <label>Cover text colour <input type="color" id="covercolor"></label>
+        <label>Cover text size <input type="number" id="coversize" min="8" max="1000"></label>
+        <p class="muted" style="margin:0">Match the canvas to your OBS canvas. Set the OBS Browser Source to the same width and height.</p>
+      </div>
+      <div class="card">
+        <h2>Elements</h2>
+        <div class="ellist" id="ellist"></div>
+      </div>
+      <div class="card props" id="props" style="display:none">
+        <h2 id="propname"></h2>
+        <label>Shown <input type="checkbox" data-p="visible"></label>
+        <label id="lblrow">Caption above <input type="checkbox" data-p="label"></label>
+        <label>Left <input type="number" data-p="x"></label>
+        <label>Top <input type="number" data-p="y"></label>
+        <label>Width <input type="number" data-p="w"></label>
+        <label>Height <input type="number" data-p="h"></label>
+        <label>Text size <input type="number" data-p="size" min="6" max="1000"></label>
+        <label>Align
+          <select data-p="align"><option value="left">Left</option><option value="center">Centre</option><option value="right">Right</option></select>
+        </label>
+        <label>Text colour <input type="color" data-p="color"></label>
+        <label>Background <input type="color" data-p="bg"></label>
+        <label>Background opacity <input type="range" data-p="bgOpacity" min="0" max="1" step="0.05" style="min-height:0;padding:0"></label>
+      </div>
+    </div>
+  </div>
+</main>
+<div class="status" id="status"></div>
+<script src="/static/render.js"></script>
+<script>
+(function () {
+  var $ = function (id) { return document.getElementById(id); };
+  var layout = null, savedJSON = '', selected = null, scale = 1, info = null, statusTimer = 0;
+  var canvas = $('canvas');
+  var stage = Relay.createStage(canvas, { editing: true });
+  var handles = {};
+
+  function toast(text, err) {
+    var s = $('status');
+    s.textContent = text;
+    s.className = 'status show' + (err ? ' err' : '');
+    clearTimeout(statusTimer);
+    statusTimer = setTimeout(function () { s.className = 'status'; }, err ? 5000 : 1800);
+  }
+
+  function sample() {
+    var now = Date.now();
+    return {
+      now: now, layout: layout,
+      state: { mode: 'live', pauseText: 'Relay paused', message: 'Beginners to the stage, please', messageUntil: 0, qr: true,
+        showClock: { running: false, accum: 4365000 }, actClock: { running: false, accum: 1512000 } },
+      info: info || { page: 14, lastPage: 98, title: 'Show title', line: 'Page 14, Scene 3, Act 2. Two pages to Scene 4.',
+        sceneText: 'Act 2 · Scene 3', nextText: 'Scene 4 in 2 pages' }
+    };
+  }
+
+  function dirty() { return JSON.stringify(layout) !== savedJSON; }
+
+  function redraw() {
+    stage.update(sample());
+    var w = canvas.clientWidth;
+    canvas.style.height = Math.round(w * layout.height / layout.width) + 'px';
+    scale = stage.scaleTo(w, canvas.clientHeight);
+    Relay.KEYS.forEach(function (k) {
+      var c = layout.elements[k], h = handles[k], s = h.style;
+      s.left = c.x + 'px'; s.top = c.y + 'px'; s.width = c.w + 'px'; s.height = c.h + 'px';
+      h.classList.toggle('sel', k === selected);
+      // Keep labels and grips a constant size on screen whatever the zoom.
+      h.firstChild.style.transform = 'scale(' + (0.6 / scale) + ')';
+      // Sit the name above the box so it does not hide the content, unless at the top edge.
+      var tagH = 30 * 0.6 / scale;
+      h.firstChild.style.top = (c.y >= tagH ? -tagH : 0) + 'px';
+      h.lastChild.style.transform = 'scale(' + Math.min(1 / scale, Math.min(c.w, c.h) / 50) + ')';
+    });
+    $('dirty').textContent = dirty() ? 'Unsaved changes' : '';
+    renderList();
+  }
+
+  function renderList() {
+    var list = $('ellist');
+    list.textContent = '';
+    Relay.KEYS.forEach(function (k) {
+      var b = document.createElement('button');
+      var name = document.createElement('span'), vis = document.createElement('span');
+      name.textContent = Relay.NAMES[k];
+      vis.textContent = layout.elements[k].visible ? '' : 'off';
+      vis.className = 'muted';
+      b.appendChild(name); b.appendChild(vis);
+      if (k === selected) b.className = 'sel';
+      b.onclick = function () { select(k); };
+      list.appendChild(b);
+    });
+  }
+
+  function fillForm() {
+    $('cw').value = layout.width; $('ch').value = layout.height;
+    var p = layout.width + 'x' + layout.height, sel = $('preset');
+    sel.value = Array.prototype.some.call(sel.options, function (o) { return o.value === p; }) ? p : '';
+    $('radius').value = layout.radius;
+    $('coverbg').value = layout.cover.bg; $('covercolor').value = layout.cover.color; $('coversize').value = layout.cover.size;
+    fillProps();
+  }
+
+  function fillProps() {
+    var box = $('props');
+    if (!selected) { box.style.display = 'none'; return; }
+    box.style.display = '';
+    $('propname').textContent = Relay.NAMES[selected];
+    var c = layout.elements[selected];
+    Array.prototype.forEach.call(box.querySelectorAll('[data-p]'), function (inp) {
+      var p = inp.getAttribute('data-p');
+      if (document.activeElement === inp) return;
+      if (inp.type === 'checkbox') inp.checked = !!c[p]; else inp.value = c[p];
+    });
+  }
+
+  function select(k) { selected = k; redraw(); fillProps(); }
+
+  function constrain(c) {
+    c.w = Math.round(Math.max(20, Math.min(layout.width, c.w)));
+    c.h = Math.round(Math.max(20, Math.min(layout.height, c.h)));
+    c.x = Math.round(Math.max(0, Math.min(layout.width - c.w, c.x)));
+    c.y = Math.round(Math.max(0, Math.min(layout.height - c.h, c.y)));
+  }
+  function snap(v) { return $('snap').checked ? Math.round(v / 10) * 10 : Math.round(v); }
+
+  Relay.KEYS.forEach(function (k) {
+    var h = document.createElement('div');
+    h.className = 'handle';
+    var tag = document.createElement('div');
+    tag.className = 'tag';
+    tag.textContent = Relay.NAMES[k];
+    var rz = document.createElement('div');
+    rz.className = 'rz';
+    h.appendChild(tag); h.appendChild(rz);
+    stage.el.appendChild(h);
+    handles[k] = h;
+
+    var drag = null;
+    function down(e, mode) {
+      e.preventDefault(); e.stopPropagation();
+      select(k);
+      var c = layout.elements[k];
+      drag = { mode: mode, px: e.clientX, py: e.clientY, x: c.x, y: c.y, w: c.w, h: c.h, id: e.pointerId };
+      try { e.currentTarget.setPointerCapture(e.pointerId); } catch (err) {}
+    }
+    function move(e) {
+      if (!drag || e.pointerId !== drag.id) return;
+      var dx = (e.clientX - drag.px) / scale, dy = (e.clientY - drag.py) / scale, c = layout.elements[k];
+      if (drag.mode === 'move') { c.x = snap(drag.x + dx); c.y = snap(drag.y + dy); }
+      else { c.w = snap(drag.w + dx); c.h = snap(drag.h + dy); }
+      constrain(c);
+      redraw(); fillProps();
+    }
+    function up(e) { if (drag && e.pointerId === drag.id) drag = null; }
+    h.addEventListener('pointerdown', function (e) { down(e, 'move'); });
+    rz.addEventListener('pointerdown', function (e) { down(e, 'size'); });
+    [h, rz].forEach(function (t) {
+      t.addEventListener('pointermove', move);
+      t.addEventListener('pointerup', up);
+      t.addEventListener('pointercancel', up);
+    });
+  });
+
+  Array.prototype.forEach.call($('props').querySelectorAll('[data-p]'), function (inp) {
+    inp.addEventListener('input', function () {
+      if (!selected) return;
+      var p = inp.getAttribute('data-p'), c = layout.elements[selected];
+      if (inp.type === 'checkbox') c[p] = inp.checked;
+      else if (inp.type === 'number' || inp.type === 'range') { var n = parseFloat(inp.value); if (isNaN(n)) return; c[p] = n; }
+      else c[p] = inp.value;
+      if (p === 'size') c.size = Math.max(6, Math.min(1000, Math.round(c.size)));
+      constrain(c);
+      redraw();
+    });
+    inp.addEventListener('blur', fillProps);
+  });
+
+  function bindGlobal(id, set) {
+    $(id).addEventListener('input', function () { set($(id).value); redraw(); });
+  }
+  bindGlobal('radius', function (v) { var n = parseInt(v, 10); if (!isNaN(n)) layout.radius = Math.max(0, Math.min(200, n)); });
+  bindGlobal('coverbg', function (v) { layout.cover.bg = v; });
+  bindGlobal('covercolor', function (v) { layout.cover.color = v; });
+  bindGlobal('coversize', function (v) { var n = parseInt(v, 10); if (!isNaN(n)) layout.cover.size = Math.max(8, Math.min(1000, n)); });
+
+  $('preset').onchange = function () {
+    var m = /^(\d+)x(\d+)$/.exec($('preset').value);
+    if (m) { $('cw').value = m[1]; $('ch').value = m[2]; }
+  };
+  $('applysize').onclick = function () {
+    var w = Math.max(320, Math.min(7680, parseInt($('cw').value, 10) || layout.width));
+    var h = Math.max(180, Math.min(4320, parseInt($('ch').value, 10) || layout.height));
+    var fx = w / layout.width, fy = h / layout.height;
+    layout.width = w; layout.height = h;
+    layout.radius = Math.round(layout.radius * fy);
+    layout.cover.size = Math.max(8, Math.round(layout.cover.size * fy));
+    Relay.KEYS.forEach(function (k) {
+      var c = layout.elements[k];
+      c.x *= fx; c.w *= fx; c.y *= fy; c.h *= fy;
+      c.size = Math.max(6, Math.round(c.size * fy));
+      constrain(c);
+    });
+    fillForm(); redraw();
+  };
+
+  function load(url, markSaved) {
+    return fetch(url).then(function (r) { return r.json(); }).then(function (l) {
+      layout = l;
+      if (markSaved) savedJSON = JSON.stringify(l);
+      fillForm(); redraw();
+    });
+  }
+  $('save').onclick = function () {
+    fetch('/api/layout', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(layout) })
+      .then(function (r) {
+        if (!r.ok) return r.text().then(function (t) { throw new Error(t.trim() || 'Save failed'); });
+        return r.json();
+      })
+      .then(function (l) { layout = l; savedJSON = JSON.stringify(l); fillForm(); redraw(); toast('Layout saved. The overlay has updated.'); })
+      .catch(function (e) { toast(e.message, true); });
+  };
+  $('revert').onclick = function () {
+    if (dirty() && !window.confirm('Discard your unsaved layout changes?')) return;
+    load('/api/layout', true);
+  };
+  $('defaults').onclick = function () {
+    if (!window.confirm('Replace this layout with the default? Nothing changes on the overlay until you save.')) return;
+    load('/api/layout/default', false);
+  };
+
+  document.addEventListener('keydown', function (e) {
+    if (!selected || /INPUT|SELECT|TEXTAREA/.test(e.target.tagName)) return;
+    var d = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
+    if (!d) return;
+    e.preventDefault();
+    var c = layout.elements[selected], step = e.shiftKey ? 10 : 1;
+    c.x += d[0] * step; c.y += d[1] * step;
+    constrain(c); redraw(); fillProps();
+  });
+  window.addEventListener('resize', function () { if (layout) redraw(); });
+  window.addEventListener('beforeunload', function (e) { if (layout && dirty()) { e.preventDefault(); e.returnValue = ''; } });
+
+  fetch('/api/state').then(function (r) { return r.json(); }).then(function (s) { info = s.info; }).catch(function () {})
+    .then(function () { return load('/api/layout', true); })
+    .catch(function () { toast('Could not load the layout', true); });
+})();
+</script>
+</body>
+</html>

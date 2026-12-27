@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Show data · Backstage Relay</title>
+<link rel="stylesheet" href="/static/ui.css">
+<style>
+  #preview td { border-top: 1px solid #2c323d; padding: 6px; }
+  #preview tr.custom td:last-child { color: #ffd76a; }
+  #preview tr.start td { border-top: 2px solid #4d8dff; }
+  #dirty { color: #ffc400; font-weight: 600; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Backstage Relay</h1>
+  <nav><a href="/">Control</a><a class="here" href="/show">Show data</a><a href="/layout">Layout</a><a href="/overlay" target="_blank">Overlay</a></nav>
+</header>
+<main>
+  <div class="card">
+    <div class="row">
+      <button class="primary" id="save">Save show data</button>
+      <button id="revert">Discard changes</button>
+      <button id="export">Export file</button>
+      <button id="importbtn">Import file</button>
+      <input type="file" id="import" accept="application/json,.json" style="display:none">
+      <span id="dirty"></span>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Show</h2>
+    <div class="row">
+      <label for="title">Title</label><input class="grow" id="title" maxlength="120">
+      <label for="lastpage">Last page of script</label><input type="number" id="lastpage" min="0" max="9999">
+    </div>
+    <p class="muted" style="margin:8px 0 0">The last page stops the count running past the end of the script. Use 0 if you do not know it.</p>
+  </div>
+
+  <div class="card">
+    <h2>Scenes</h2>
+    <table>
+      <thead><tr><th class="narrow">Act</th><th class="narrow">Scene</th><th>Name (optional)</th><th class="narrow">Starts on page</th><th class="x"></th></tr></thead>
+      <tbody id="scenes"></tbody>
+    </table>
+    <div class="row" style="margin-top:8px"><button id="addscene">Add scene</button><span class="muted">Use act 0 for a show without acts.</span></div>
+  </div>
+
+  <div class="card">
+    <h2>Page messages</h2>
+    <p class="muted" style="margin:0 0 8px">Every page gets an automatic line such as “Page 14, Scene 3, Act 2. Two pages to Scene 4.” Add a row here to replace that line on one page.</p>
+    <table>
+      <thead><tr><th class="narrow">Page</th><th>Message for that page</th><th class="x"></th></tr></thead>
+      <tbody id="pages"></tbody>
+    </table>
+    <div class="row" style="margin-top:8px"><button id="addpage">Add page message</button></div>
+  </div>
+
+  <div class="card">
+    <h2>Wording of the automatic line</h2>
+    <div class="row"><label for="linetpl" style="width:150px">Line</label><input class="grow" id="linetpl" maxlength="300" placeholder="Page {page}, Scene {scene}, Act {act}."></div>
+    <div class="row"><label for="nexttpl" style="width:150px">Added before a scene change</label><input class="grow" id="nexttpl" maxlength="300" placeholder="{toNextWords} to Scene {nextScene}."></div>
+    <p class="muted" style="margin:8px 0 0">Leave blank for the wording shown in grey. These can be used here and in page messages:
+      <code>{page}</code> <code>{lastPage}</code> <code>{title}</code> <code>{act}</code> <code>{scene}</code> <code>{sceneName}</code>
+      <code>{nextAct}</code> <code>{nextScene}</code> <code>{nextSceneName}</code> <code>{toNext}</code> (2) <code>{toNextPages}</code> (2 pages) <code>{toNextWords}</code> (Two pages)</p>
+  </div>
+
+  <div class="card">
+    <h2>What each page will show (as saved)</h2>
+    <table id="preview"><tbody></tbody></table>
+    <p class="muted" id="previewnote"></p>
+  </div>
+</main>
+<div class="status" id="status"></div>
+<script>
+(function () {
+  var $ = function (id) { return document.getElementById(id); };
+  var savedJSON = '', statusTimer = 0;
+
+  function toast(text, err) {
+    var s = $('status');
+    s.textContent = text;
+    s.className = 'status show' + (err ? ' err' : '');
+    clearTimeout(statusTimer);
+    statusTimer = setTimeout(function () { s.className = 'status'; }, err ? 6000 : 1800);
+  }
+  function input(type, value, attrs) {
+    var i = document.createElement('input');
+    i.type = type; i.value = value == null ? '' : value;
+    for (var k in attrs || {}) i.setAttribute(k, attrs[k]);
+    i.addEventListener('input', markDirty);
+    return i;
+  }
+  function row(tbody, cells) {
+    var tr = document.createElement('tr');
+    cells.forEach(function (c) {
+      var td = document.createElement('td');
+      if (c.cls) td.className = c.cls;
+      td.appendChild(c.el);
+      tr.appendChild(td);
+    });
+    var td = document.createElement('td'), b = document.createElement('button');
+    td.className = 'x'; b.className = 'small'; b.textContent = '✕'; b.setAttribute('aria-label', 'Remove row');
+    b.onclick = function () { tr.remove(); markDirty(); };
+    td.appendChild(b); tr.appendChild(td);
+    tbody.appendChild(tr);
+    return tr;
+  }
+  function addScene(s) {
+    s = s || {};
+    return row($('scenes'), [
+      { cls: 'narrow', el: input('number', s.act == null ? '' : s.act, { min: 0, max: 99 }) },
+      { cls: 'narrow', el: input('text', s.scene, { maxlength: 20 }) },
+      { el: input('text', s.name, { maxlength: 120 }) },
+      { cls: 'narrow', el: input('number', s.page, { min: 1, max: 9999 }) }
+    ]);
+  }
+  function addPage(p, text) {
+    return row($('pages'), [
+      { cls: 'narrow', el: input('number', p, { min: 1, max: 9999 }) },
+      { el: input('text', text, { maxlength: 300 }) }
+    ]);
+  }
+
+  function collect() {
+    var show = { title: $('title').value, lastPage: parseInt($('lastpage').value, 10) || 0,
+      lineTemplate: $('linetpl').value, nextTemplate: $('nexttpl').value, scenes: [], pages: {} };
+    Array.prototype.forEach.call($('scenes').rows, function (tr) {
+      var v = Array.prototype.map.call(tr.querySelectorAll('input'), function (i) { return i.value.trim(); });
+      if (!v[1] && !v[2] && !v[3]) return; // blank row
+      show.scenes.push({ act: parseInt(v[0], 10) || 0, scene: v[1], name: v[2], page: parseInt(v[3], 10) || 0 });
+    });
+    Array.prototype.forEach.call($('pages').rows, function (tr) {
+      var v = Array.prototype.map.call(tr.querySelectorAll('input'), function (i) { return i.value.trim(); });
+      if (!v[0] && !v[1]) return;
+      if (show.pages[v[0]] !== undefined) throw new Error('Page ' + v[0] + ' has two messages');
+      show.pages[v[0]] = v[1];
+    });
+    return show;
+  }
+  function safeCollect() { try { return JSON.stringify(collect()); } catch (e) { return 'invalid'; } }
+  function markDirty() { $('dirty').textContent = safeCollect() !== savedJSON ? 'Unsaved changes' : ''; }
+
+  function fill(show) {
+    $('title').value = show.title || '';
+    $('lastpage').value = show.lastPage || 0;
+    $('linetpl').value = show.lineTemplate || '';
+    $('nexttpl').value = show.nextTemplate || '';
+    $('scenes').textContent = ''; $('pages').textContent = '';
+    (show.scenes || []).forEach(addScene);
+    Object.keys(show.pages || {}).map(Number).sort(function (a, b) { return a - b; })
+      .forEach(function (p) { addPage(p, show.pages[p]); });
+  }
+
+  function preview() {
+    fetch('/api/preview').then(function (r) { return r.json(); }).then(function (list) {
+      var tb = $('preview').tBodies[0], last = null;
+      tb.textContent = '';
+      list.forEach(function (i) {
+        var tr = document.createElement('tr'), a = document.createElement('td'), b = document.createElement('td');
+        a.textContent = i.page; a.style.width = '60px'; a.className = 'muted';
+        b.textContent = i.line;
+        var key = i.act + '/' + i.scene;
+        if (last !== null && key !== last) tr.className = 'start';
+        last = key;
+        if (i.custom) tr.className += ' custom';
+        tr.appendChild(a); tr.appendChild(b); tb.appendChild(tr);
+      });
+      $('previewnote').textContent = list.length ? 'Blue lines mark scene changes. Page messages you wrote are in yellow.' :
+        'Set the last page, or add a scene, to see every page listed here.';
+    });
+  }
+
+  function load() {
+    return fetch('/api/show').then(function (r) { return r.json(); }).then(function (show) {
+      fill(show); savedJSON = safeCollect(); markDirty(); preview();
+    });
+  }
+  function save() {
+    var show;
+    try { show = collect(); } catch (e) { toast(e.message, true); return; }
+    fetch('/api/show', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(show) })
+      .then(function (r) {
+        if (!r.ok) return r.text().then(function (t) { throw new Error(t.trim() || 'Save failed'); });
+        return r.json();
+      })
+      .then(function (saved) { fill(saved); savedJSON = safeCollect(); markDirty(); preview(); toast('Show data saved'); })
+      .catch(function (e) { toast('Not saved: ' + e.message, true); });
+  }
+
+  ['title', 'lastpage', 'linetpl', 'nexttpl'].forEach(function (id) { $(id).addEventListener('input', markDirty); });
+  $('addscene').onclick = function () { addScene().querySelector('input').focus(); markDirty(); };
+  $('addpage').onclick = function () { addPage().querySelector('input').focus(); markDirty(); };
+  $('save').onclick = save;
+  $('revert').onclick = function () {
+    if (safeCollect() !== savedJSON && !window.confirm('Discard your unsaved changes?')) return;
+    load();
+  };
+  $('export').onclick = function () {
+    var show;
+    try { show = collect(); } catch (e) { toast(e.message, true); return; }
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([JSON.stringify(show, null, 2)], { type: 'application/json' }));
+    a.download = (show.title || 'show').replace(/[^\w-]+/g, '-') + '.relay.json';
+    document.body.appendChild(a); a.click(); a.remove();
+  };
+  $('importbtn').onclick = function () { $('import').click(); };
+  $('import').onchange = function () {
+    var f = $('import').files[0];
+    if (!f) return;
+    var rd = new FileReader();
+    rd.onload = function () {
+      try { fill(JSON.parse(rd.result)); markDirty(); toast('Imported. Check it, then save.'); }
+      catch (e) { toast('That file is not valid show data', true); }
+      $('import').value = '';
+    };
+    rd.readAsText(f);
+  };
+  window.addEventListener('beforeunload', function (e) { if (safeCollect() !== savedJSON) { e.preventDefault(); e.returnValue = ''; } });
+  load().catch(function () { toast('Could not load the show data', true); });
+})();
+</script>
+</body>
+</html>

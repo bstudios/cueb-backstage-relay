@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Backstage Relay</title>
+<link rel="stylesheet" href="/static/ui.css">
+<link rel="stylesheet" href="/static/render.css">
+</head>
+<body>
+<header>
+  <h1>Backstage Relay</h1>
+  <nav><a class="here" href="/">Control</a><a href="/show">Show data</a><a href="/layout">Layout</a><a href="/overlay" target="_blank">Overlay</a></nav>
+</header>
+<div class="banner" id="lost">Not connected to the relay app. Retrying…</div>
+<main>
+  <div class="grid">
+    <div>
+      <div class="card">
+        <h2>Position</h2>
+        <div class="row" style="align-items:flex-end">
+          <div class="bignum" id="page">–</div>
+          <div class="muted" id="ofpages"></div>
+        </div>
+        <div id="line" style="margin:8px 0 2px; font-size:18px"></div>
+        <div class="muted" id="scene"></div>
+        <div class="row" style="margin-top:12px">
+          <button class="big" id="prev" aria-label="Previous page">−</button>
+          <button class="big primary" id="next" aria-label="Next page">+</button>
+        </div>
+        <div class="row">
+          <input type="number" id="setpage" min="1" placeholder="Page" inputmode="numeric">
+          <button id="setbtn">Set page</button>
+          <span style="flex:1"></span>
+          <button id="sprev">◀ Scene</button>
+          <button id="snext">Scene ▶</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Display</h2>
+        <div class="row" id="modes">
+          <button data-mode="live">Live</button>
+          <button data-mode="paused">Paused label</button>
+          <button data-mode="covered">Cover video</button>
+          <button data-mode="hidden">Hidden</button>
+        </div>
+        <div class="row">
+          <input class="grow" id="pausetext" maxlength="80" placeholder="Text for paused / cover (default: Relay paused)">
+        </div>
+        <p class="muted" style="margin:8px 0 0">Live shows page tracking. Paused label swaps it for the text. Cover video fills the whole frame. Hidden shows nothing. Messages show in every mode.</p>
+      </div>
+
+      <div class="card">
+        <h2>Message</h2>
+        <div class="row">
+          <input class="grow" id="msg" maxlength="300" placeholder="Message to show backstage">
+        </div>
+        <div class="row">
+          <label for="msgsecs">Show for</label>
+          <select id="msgsecs">
+            <option value="0">until cleared</option>
+            <option value="15">15 seconds</option>
+            <option value="30">30 seconds</option>
+            <option value="60">1 minute</option>
+            <option value="300">5 minutes</option>
+          </select>
+          <button class="primary" id="msgsend">Show message</button>
+          <button id="msgclear">Clear</button>
+        </div>
+        <div class="muted" id="msgnow" style="margin-top:8px"></div>
+      </div>
+    </div>
+
+    <div>
+      <div class="card">
+        <h2>Overlay preview</h2>
+        <div class="preview" id="preview"></div>
+      </div>
+
+      <div class="card">
+        <h2>Clocks</h2>
+        <div class="row">
+          <div style="flex:1"><div class="muted">Show</div><div style="font-size:30px;font-weight:700;font-variant-numeric:tabular-nums" id="cshow">0:00</div></div>
+          <div style="flex:1"><div class="muted">Act</div><div style="font-size:30px;font-weight:700;font-variant-numeric:tabular-nums" id="cact">0:00</div></div>
+        </div>
+        <div class="row">
+          <button data-cmd="/relay/clock/act/start">Start act</button>
+          <button data-cmd="/relay/clock/act/stop">Stop act</button>
+          <button data-cmd="/relay/clock/show/start">Start show</button>
+          <button data-cmd="/relay/clock/show/stop">Stop show</button>
+          <button class="danger" data-cmd="/relay/clock/reset" data-confirm="Reset both clocks to zero?">Reset</button>
+        </div>
+        <p class="muted" style="margin:8px 0 0">Start act zeroes the act clock, and starts the show clock if it is not running.</p>
+      </div>
+
+      <div class="card">
+        <h2>Connection</h2>
+        <div class="row" style="align-items:flex-start; flex-wrap:nowrap">
+          <img id="qrimg" src="/qr.svg" alt="QR code for this page" width="132" height="132" style="border-radius:6px; background:#fff; flex:none">
+          <div style="min-width:0">
+            <div class="muted">Scan to open this page on another device:</div>
+            <div id="urls" style="margin:6px 0"></div>
+            <button id="qrbtn" class="small">Show QR on overlay</button>
+          </div>
+        </div>
+        <div style="margin-top:12px"><span class="muted">OSC from QLab (UDP port <span id="oscport"></span>):</span> <span id="osc">nothing received yet</span></div>
+        <div class="row" style="margin-top:12px">
+          <button class="danger small" data-cmd="/relay/reset" data-confirm="Reset to page 1, zero the clocks and clear any message?">Pre-show reset</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</main>
+<div class="status" id="status"></div>
+<script src="/static/render.js"></script>
+<script>
+(function () {
+  var $ = function (id) { return document.getElementById(id); };
+  var snap = null, offset = 0, statusTimer = 0;
+
+  function toast(text, err) {
+    var s = $('status');
+    s.textContent = text;
+    s.className = 'status show' + (err ? ' err' : '');
+    clearTimeout(statusTimer);
+    statusTimer = setTimeout(function () { s.className = 'status'; }, err ? 4000 : 1500);
+  }
+  function cmd(address, args) {
+    return Relay.send(address, args).catch(function (e) { toast(e.message, true); });
+  }
+
+  var stage = Relay.createStage($('preview'));
+  function sizePreview() {
+    if (!snap) return;
+    var box = $('preview'), w = box.clientWidth;
+    box.style.height = Math.round(w * snap.layout.height / snap.layout.width) + 'px';
+    stage.scaleTo(w, box.clientHeight);
+  }
+  window.addEventListener('resize', sizePreview);
+
+  function ago(ms) {
+    var s = Math.max(0, Math.round(ms / 1000));
+    if (s < 60) return s + 's ago';
+    if (s < 3600) return Math.floor(s / 60) + ' min ago';
+    return Math.floor(s / 3600) + ' h ago';
+  }
+
+  function tick() {
+    if (!snap) return;
+    var now = Date.now() + offset, st = snap.state;
+    $('cshow').textContent = Relay.fmtElapsed(Relay.clockMs(st.showClock, now));
+    $('cact').textContent = Relay.fmtElapsed(Relay.clockMs(st.actClock, now));
+    var o = snap.lastOSC;
+    if (o && o.at) {
+      $('osc').textContent = o.address + ' from ' + o.from + ', ' + ago(now - o.at) + (o.ok ? '' : ' (not understood)') + ' · ' + o.count + ' received';
+    }
+    var live = st.message && (!st.messageUntil || st.messageUntil > now);
+    $('msgnow').textContent = live ? 'Showing: “' + st.message + '”' +
+      (st.messageUntil ? ' for ' + Math.ceil((st.messageUntil - now) / 1000) + 's more' : '') : 'No message showing.';
+    stage.tick();
+  }
+
+  function render(s) {
+    snap = s;
+    offset = s.now - Date.now();
+    var st = s.state, info = s.info;
+    $('page').textContent = info.page;
+    $('ofpages').textContent = info.lastPage ? 'of ' + info.lastPage : '';
+    $('line').textContent = info.line;
+    $('scene').textContent = [info.title, info.sceneText, info.nextText].filter(Boolean).join('  ·  ');
+    Array.prototype.forEach.call(document.querySelectorAll('#modes button'), function (b) {
+      b.classList.toggle('on', b.getAttribute('data-mode') === st.mode);
+    });
+    $('qrbtn').textContent = st.qr ? 'Hide QR on overlay' : 'Show QR on overlay';
+    $('qrbtn').classList.toggle('on', st.qr);
+    $('oscport').textContent = s.oscPort;
+    var urls = $('urls');
+    urls.textContent = '';
+    s.urls.forEach(function (u) {
+      var d = document.createElement('div'), c = document.createElement('code');
+      c.textContent = u; d.appendChild(c); urls.appendChild(d);
+    });
+    if (s.info.lastPage) $('setpage').max = s.info.lastPage;
+    stage.update(s);
+    sizePreview();
+    tick();
+  }
+
+  Relay.connect(render, function (stale) {
+    $('lost').classList.toggle('show', stale);
+    stage.setStale(stale);
+  });
+  setInterval(tick, 500);
+
+  $('next').onclick = function () { cmd('/relay/page/next'); };
+  $('prev').onclick = function () { cmd('/relay/page/prev'); };
+  $('snext').onclick = function () { cmd('/relay/scene/next'); };
+  $('sprev').onclick = function () { cmd('/relay/scene/prev'); };
+  function setPage() {
+    var n = parseInt($('setpage').value, 10);
+    if (!n) { toast('Type a page number first', true); return; }
+    cmd('/relay/page/set', [n]).then(function () { $('setpage').value = ''; });
+  }
+  $('setbtn').onclick = setPage;
+  $('setpage').onkeydown = function (e) { if (e.key === 'Enter') setPage(); };
+
+  Array.prototype.forEach.call(document.querySelectorAll('#modes button'), function (b) {
+    b.onclick = function () {
+      var args = [b.getAttribute('data-mode')], t = $('pausetext').value.trim();
+      if (t) args.push(t);
+      cmd('/relay/mode', args);
+    };
+  });
+  function sendMsg() {
+    var t = $('msg').value.trim();
+    if (!t) { toast('Type a message first', true); return; }
+    cmd('/relay/message', [t, parseInt($('msgsecs').value, 10)]);
+  }
+  $('msgsend').onclick = sendMsg;
+  $('msg').onkeydown = function (e) { if (e.key === 'Enter') sendMsg(); };
+  $('msgclear').onclick = function () { cmd('/relay/message/clear'); };
+  $('qrbtn').onclick = function () { cmd('/relay/qr'); };
+  Array.prototype.forEach.call(document.querySelectorAll('button[data-cmd]'), function (b) {
+    b.onclick = function () {
+      var q = b.getAttribute('data-confirm');
+      if (q && !window.confirm(q)) return;
+      cmd(b.getAttribute('data-cmd'));
+    };
+  });
+})();
+</script>
+</body>
+</html>

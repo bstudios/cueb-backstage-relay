@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Backstage Relay overlay</title>
+<link rel="stylesheet" href="/static/render.css">
+<style>
+  html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: transparent; }
+</style>
+</head>
+<body>
+<script src="/static/render.js"></script>
+<script>
+(function () {
+  var stage = Relay.createStage(document.body);
+  function resize() { stage.scaleTo(window.innerWidth, window.innerHeight); }
+  window.addEventListener('resize', resize);
+  Relay.connect(function (snap) { stage.update(snap); resize(); }, function (stale) { stage.setStale(stale); });
+  setInterval(stage.tick, 250);
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,202 @@
+// Backstage Relay tracks the current script page during a performance and
+// serves it as a transparent overlay for OBS. See README.md.
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strconv"
+	"sync"
+	"syscall"
+	"time"
+)
+
+var version = "dev" // set at build time with -ldflags "-X main.version=..."
+
+func main() {
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "send":
+			os.Exit(runSend(os.Args[2:]))
+		case "version", "-version", "--version":
+			fmt.Println("backstage-relay", version)
+			return
+		case "serve":
+			os.Args = append(os.Args[:1], os.Args[2:]...)
+		}
+	}
+	os.Exit(runServe())
+}
+
+func defaultDataDir() string {
+	if d := os.Getenv("RELAY_DATA"); d != "" {
+		return d
+	}
+	base, err := os.UserConfigDir() // ~/Library/Application Support on macOS
+	if err != nil {
+		return "relay-data"
+	}
+	return filepath.Join(base, "BackstageRelay")
+}
+
+func runServe() int {
+	httpAddr := flag.String("http", ":7480", "address for the web pages and overlay")
+	oscAddr := flag.String("osc", ":7400", "UDP address to receive OSC on")
+	dataDir := flag.String("data", defaultDataDir(), "folder for saved state, show data, layout and logs")
+	debounce := flag.Duration("debounce", 250*time.Millisecond, "ignore a repeated page turn within this time (0 to disable)")
+	flag.Usage = func() {
+		fmt.Fprintf(os.Stderr, "Usage:\n  backstage-relay [flags]              run the relay\n  backstage-relay send [-to host:port] /relay/page/next [args...]\n  backstage-relay version\n\nFlags:\n")
+		flag.PrintDefaults()
+	}
+	flag.Parse()
+
+	if err := os.MkdirAll(filepath.Join(*dataDir, "logs"), 0o755); err != nil {
+		fmt.Fprintln(os.Stderr, "cannot create data folder:", err)
+		return 1
+	}
+	logFile := &rotatingFile{path: filepath.Join(*dataDir, "logs", "relay.log"), max: 5 << 20}
+	logger := log.New(io.MultiWriter(os.Stderr, logFile), "", log.LstdFlags|log.Lmicroseconds)
+	logf := logger.Printf
+
+	// Bind both ports before doing anything else, so a clash fails loudly
+	// and launchd retries, rather than half-starting.
+	ln, err := net.Listen("tcp", *httpAddr)
+	if err != nil {
+		logf("cannot listen for web on %s: %v", *httpAddr, err)
+		return 1
+	}
+	pc, err := net.ListenPacket("udp", *oscAddr)
+	if err != nil {
+		logf("cannot listen for OSC on %s: %v", *oscAddr, err)
+		return 1
+	}
+
+	app := NewApp(*dataDir, *debounce, logf)
+	app.httpPort = ln.Addr().(*net.TCPAddr).Port
+	app.oscPort = pc.LocalAddr().(*net.UDPAddr).Port
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	srv := &http.Server{
+		Handler:           NewHandler(app),
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		IdleTimeout:       2 * time.Minute,
+		ErrorLog:          logger,
+	}
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		app.serveOSC(ctx, pc)
+	}()
+	errCh := make(chan error, 1)
+	go func() { errCh <- srv.Serve(ln) }()
+
+	snap := app.Snapshot()
+	logf("backstage-relay %s started: page %d, mode %s", version, snap.State.Page, snap.State.Mode)
+	logf("data folder: %s", *dataDir)
+	logf("OSC: UDP port %d   overlay for OBS: http://localhost:%d/overlay", app.oscPort, app.httpPort)
+	for _, u := range snap.URLs {
+		logf("control page: %s", u)
+	}
+
+	code := 0
+	select {
+	case <-ctx.Done():
+		logf("stopping")
+	case err := <-errCh:
+		if !errors.Is(err, http.ErrServerClosed) {
+			logf("web server failed: %v", err)
+			code = 1
+		}
+	}
+	stop()
+	shutCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	_ = srv.Shutdown(shutCtx)
+	cancel()
+	_ = srv.Close()
+	pc.Close()
+	wg.Wait()
+	app.Close()
+	return code
+}
+
+// runSend sends one OSC message; handy for testing without QLab.
+func runSend(args []string) int {
+	fs := flag.NewFlagSet("send", flag.ExitOnError)
+	to := fs.String("to", "127.0.0.1:7400", "host:port of the relay")
+	fs.Parse(args)
+	if fs.NArg() < 1 {
+		fmt.Fprintln(os.Stderr, "usage: backstage-relay send [-to host:port] /relay/page/next [args...]")
+		return 2
+	}
+	var oscArgs []any
+	for _, s := range fs.Args()[1:] {
+		if n, err := strconv.Atoi(s); err == nil {
+			oscArgs = append(oscArgs, n)
+		} else {
+			oscArgs = append(oscArgs, s)
+		}
+	}
+	conn, err := net.Dial("udp", *to)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	defer conn.Close()
+	if _, err := conn.Write(EncodeOSC(fs.Arg(0), oscArgs...)); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	fmt.Printf("sent %s %v to %s\n", fs.Arg(0), oscArgs, *to)
+	return 0
+}
+
+// rotatingFile is a log file that keeps itself under a size limit by
+// renaming to .1 (replacing the previous .1) when full.
+type rotatingFile struct {
+	mu   sync.Mutex
+	path string
+	max  int64
+	f    *os.File
+	size int64
+}
+
+func (r *rotatingFile) Write(p []byte) (int, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.f == nil {
+		f, err := os.OpenFile(r.path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+		if err != nil {
+			return len(p), nil // never let logging break the show
+		}
+		r.f = f
+		if st, err := f.Stat(); err == nil {
+			r.size = st.Size()
+		}
+	}
+	if r.size+int64(len(p)) > r.max {
+		r.f.Close()
+		_ = os.Rename(r.path, r.path+".1")
+		r.f, r.size = nil, 0
+		f, err := os.OpenFile(r.path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
+		if err != nil {
+			return len(p), nil
+		}
+		r.f = f
+	}
+	n, _ := r.f.Write(p)
+	r.size += int64(n)
+	return len(p), nil
+}

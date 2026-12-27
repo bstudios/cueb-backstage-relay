@@ -1,0 +1,21 @@
+.relay-stage { position: absolute; left: 0; top: 0; transform-origin: 0 0; overflow: hidden;
+  font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", "Segoe UI", Arial, sans-serif; }
+.relay-el { position: absolute; box-sizing: border-box; display: flex; flex-direction: column; justify-content: center;
+  overflow: hidden; opacity: 0; visibility: hidden; transition: opacity .3s ease, visibility 0s linear .3s; }
+.relay-el.relay-on { opacity: 1; visibility: visible; transition: opacity .3s ease; }
+.relay-txt { width: 100%; white-space: nowrap; overflow: hidden; font-weight: 600; line-height: 1.15;
+  font-variant-numeric: tabular-nums; }
+.relay-wrap .relay-txt { white-space: normal; overflow-wrap: break-word; }
+.relay-cap { width: 100%; font-weight: 700; letter-spacing: .12em; opacity: .7; line-height: 1.2; }
+.relay-page .relay-txt { font-weight: 800; line-height: 1; }
+.relay-qr { padding: 0 !important; }
+.relay-qr .relay-txt, .relay-qr .relay-cap { display: none !important; }
+.relay-qr img { width: 100%; height: 100%; display: block; object-fit: contain; }
+.relay-cover { position: absolute; left: 0; top: 0; right: 0; bottom: 0; display: flex; align-items: center;
+  justify-content: center; text-align: center; font-weight: 700; padding: 5%; box-sizing: border-box;
+  opacity: 0; visibility: hidden; transition: opacity .3s ease, visibility 0s linear .3s; }
+.relay-cover.relay-on { opacity: 1; visibility: visible; transition: opacity .3s ease; }
+/* Lost contact with the app: fade position info so nobody trusts a stale page. */
+.relay-stale .relay-title, .relay-stale .relay-page, .relay-stale .relay-line, .relay-stale .relay-scene,
+.relay-stale .relay-next, .relay-stale .relay-showClock, .relay-stale .relay-actClock, .relay-stale .relay-timeOfDay { opacity: .25; }
+.relay-ghost { opacity: .35 !important; }
